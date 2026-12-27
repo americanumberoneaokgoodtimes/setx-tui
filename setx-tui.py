@@ -32,6 +32,7 @@ import subprocess
 import sys
 import winreg
 from dataclasses import dataclass
+from typing import Any, ClassVar
 
 # msvcrt is stdlib on Windows; import once at module level.
 try:
@@ -48,7 +49,6 @@ _original_console_modes = {}  # handle -> mode
 
 def _save_console_mode():
     """Save the current console modes so we can restore them on exit."""
-    global _original_console_modes
     try:
         import ctypes
         kernel32 = ctypes.windll.kernel32
@@ -58,20 +58,19 @@ def _save_console_mode():
             mode = ctypes.wintypes.DWORD()
             if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
                 _original_console_modes[handle] = mode.value
-    except Exception:  # noqa: BLE001
+    except (AttributeError, ImportError, OSError, ValueError):
         pass
 
 
 def _restore_console_mode():
     """Restore the saved console modes."""
-    global _original_console_modes
     if _original_console_modes:
         try:
             import ctypes
             kernel32 = ctypes.windll.kernel32
             for handle, mode in _original_console_modes.items():
                 kernel32.SetConsoleMode(handle, mode)
-        except Exception:  # noqa: BLE001
+        except (AttributeError, ImportError, OSError, ValueError):
             pass
         _original_console_modes.clear()
 
@@ -112,7 +111,7 @@ def _pip_install(package: str) -> bool:
     try:
         proc = subprocess.run(
             [sys.executable, "-m", "pip", "install", *user_flag, package],
-            capture_output=True, text=True, timeout=300,
+            capture_output=True, text=True, timeout=300, check=False,
             **extra,
         )
     except subprocess.TimeoutExpired:
@@ -131,39 +130,35 @@ def _pip_install(package: str) -> bool:
     return False
 
 
-def ensure_dependencies() -> bool:
-    """
-    Ensure all REQUIRED_PACKAGES are importable, installing missing ones.
-    Returns True if everything is available afterwards.
-    """
+def _missing_dependencies() -> list[tuple[str, str]]:
+    """Return (module, package) pairs for any missing REQUIRED_PACKAGES."""
     missing = []
     for module, package in REQUIRED_PACKAGES.items():
         try:
             importlib.import_module(module)
         except ImportError:
             missing.append((module, package))
+    return missing
 
+
+def ensure_dependencies() -> bool:
+    """
+    Ensure all REQUIRED_PACKAGES are importable, installing missing ones.
+    Returns True if everything is available afterwards.
+    """
+    missing = _missing_dependencies()
     if not missing:
         return True
 
     print("setx-tui: missing dependencies detected:")
-    for module, package in missing:
+    for _, package in missing:
         print(f"   - {package}")
     print("Attempting automatic installation (via pip) ...")
 
-    failed = []
-    for module, package in missing:
-        if not _pip_install(package):
-            failed.append(package)
+    for _, package in missing:
+        _pip_install(package)
 
-    # Re-check after installs.
-    still_missing = []
-    for module, package in REQUIRED_PACKAGES.items():
-        try:
-            importlib.import_module(module)
-        except ImportError:
-            still_missing.append(package)
-
+    still_missing = [pkg for _, pkg in _missing_dependencies()]
     if still_missing:
         print()
         print("ERROR: could not install: " + ", ".join(still_missing))
@@ -202,7 +197,7 @@ def _win_is_admin() -> bool:
     """Return True if the current process has administrator rights."""
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
+    except (AttributeError, OSError):
         return False
 
 
@@ -293,7 +288,7 @@ def setx_write(scope: str, name: str, value: str) -> tuple[bool, str]:
         cmd.insert(1, "/M")
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=10,
+            cmd, capture_output=True, text=True, timeout=10, check=False,
             creationflags=0x08000000,  # CREATE_NO_WINDOW
         )
     except subprocess.TimeoutExpired:
@@ -324,7 +319,7 @@ def setx_delete(scope: str, name: str) -> tuple[bool, str]:
     cmd = ["reg", "delete", hive, "/v", name, "/f"]
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=10,
+            cmd, capture_output=True, text=True, timeout=10, check=False,
             creationflags=0x08000000,  # CREATE_NO_WINDOW
         )
     except subprocess.TimeoutExpired:
@@ -503,10 +498,14 @@ class SetxTui:
         )
         notes = Text.assemble(
             ("Notes: ", "bold dim"),
-            ("writes use setx + read-back verify · values capped at 1024 chars · "
-             "changes apply to new processes only · system scope may need admin (UAC) · "
-             "pass --system to start in system scope",
-             "dim"),
+            (
+                (
+                    "writes use setx + read-back verify · values capped at 1024 chars · "
+                    "changes apply to new processes only · system scope may need admin (UAC) · "
+                    "pass --system to start in system scope"
+                ),
+                "dim",
+            ),
         )
         inner = Table.grid(padding=(0, 1))
         inner.add_column()
@@ -578,69 +577,85 @@ class SetxTui:
             return self._handle_confirm(key)
         return self._handle_list(key)
 
+    def _move_selection(self, delta: int):
+        if not self.vars:
+            return
+        self.sel = max(0, min(len(self.vars) - 1, self.sel + delta))
+        self._ensure_sel_visible()
+
+    def _start_edit_selected(self):
+        if not self.vars:
+            self.report("No variable to edit.", "warn")
+            return
+        v = self.vars[self.sel]
+        self.edit_name, self.edit_value = v.name, v.value
+        self.edit_field = "name"
+        self.edit_is_new = False
+        self.mode = "edit"
+        self.report(f"Editing '{v.name}'.", "info")
+
+    def _start_new_var(self):
+        self.edit_name, self.edit_value = "", ""
+        self.edit_field = "name"
+        self.edit_is_new = True
+        self.mode = "edit"
+        self.report("New variable: enter a name and value.", "info")
+
+    def _prompt_delete_selected(self):
+        if not self.vars:
+            self.report("No variable to delete.", "warn")
+            return
+        self.pending_delete = self.vars[self.sel]
+        self.mode = "confirm_delete"
+        self.report("Confirm deletion (Y/N).", "warn")
+
+    _LIST_KEY_ACTIONS: ClassVar[dict[str, Any]] = {
+        "up": lambda self: self._move_selection(-1),
+        "down": lambda self: self._move_selection(1),
+        "enter": lambda self: self._start_edit_selected(),
+        "a": lambda self: self._start_new_var(),
+        "d": lambda self: self._prompt_delete_selected(),
+        "s": lambda self: self.toggle_scope(),
+        "r": lambda self: self.refresh(),
+    }
+
     def _handle_list(self, key: str):
-        if key == "up":
-            if self.vars:
-                self.sel = max(0, self.sel - 1)
-                self._ensure_sel_visible()
-        elif key == "down":
-            if self.vars:
-                self.sel = min(len(self.vars) - 1, self.sel + 1)
-                self._ensure_sel_visible()
-        elif key == "enter":
-            if self.vars:
-                v = self.vars[self.sel]
-                self.edit_name, self.edit_value = v.name, v.value
-                self.edit_field = "name"
-                self.edit_is_new = False
-                self.mode = "edit"
-                self.report(f"Editing '{v.name}'.", "info")
-            else:
-                self.report("No variable to edit.", "warn")
-        elif key == "a":
-            self.edit_name, self.edit_value = "", ""
-            self.edit_field = "name"
-            self.edit_is_new = True
-            self.mode = "edit"
-            self.report("New variable: enter a name and value.", "info")
-        elif key == "d":
-            if self.vars:
-                self.pending_delete = self.vars[self.sel]
-                self.mode = "confirm_delete"
-                self.report("Confirm deletion (Y/N).", "warn")
-            else:
-                self.report("No variable to delete.", "warn")
-        elif key == "s":
-            self.toggle_scope()
-        elif key == "r":
-            self.refresh()
-        elif key in ("q", "esc"):
+        if key in ("q", "esc"):
             raise SystemExit(0)
+        action = self._LIST_KEY_ACTIONS.get(key)
+        if action:
+            action(self)
+
+    def _update_edit_field(self, transform):
+        if self.edit_field == "name":
+            self.edit_name = transform(self.edit_name)
+        else:
+            self.edit_value = transform(self.edit_value)
+
+    def _cancel_edit(self):
+        self.mode = "list"
+        self.report("Edit cancelled.", "info")
+
+    def _toggle_edit_field(self):
+        self.edit_field = "value" if self.edit_field == "name" else "name"
+
+    _EDIT_KEY_ACTIONS: ClassVar[dict[str, Any]] = {
+        "esc": _cancel_edit,
+        "tab": _toggle_edit_field,
+        "up": _toggle_edit_field,
+        "down": _toggle_edit_field,
+        "enter": lambda self: self._commit_edit(),
+        "backspace": lambda self: self._update_edit_field(lambda s: s[:-1]),
+        "space": lambda self: self._update_edit_field(lambda s: s + " "),
+    }
 
     def _handle_edit(self, key: str):
-        if key == "esc":
-            self.mode = "list"
-            self.report("Edit cancelled.", "info")
-        elif key in ("tab", "up", "down"):
-            self.edit_field = "value" if self.edit_field == "name" else "name"
-        elif key == "enter":
-            self._commit_edit()
-        elif key == "backspace":
-            if self.edit_field == "name":
-                self.edit_name = self.edit_name[:-1]
-            else:
-                self.edit_value = self.edit_value[:-1]
-        elif key == "space":
-            if self.edit_field == "name":
-                self.edit_name += " "
-            else:
-                self.edit_value += " "
+        action = self._EDIT_KEY_ACTIONS.get(key)
+        if action:
+            action(self)
         elif len(key) == 1 and key.isprintable():
             # Only allow printable, non-control characters (space and above, not DEL)
-            if self.edit_field == "name":
-                self.edit_name += key
-            else:
-                self.edit_value += key
+            self._update_edit_field(lambda s: s + key)
 
     def _handle_confirm(self, key: str):
         if key == "y":
@@ -652,18 +667,15 @@ class SetxTui:
 
     # -- mutations -------------------------------------------------------- #
 
-    def _commit_edit(self):
-        name = self.edit_name.strip()
-        value = self.edit_value
-
+    def _validate_and_prepare_edit(self, name: str, value: str) -> bool:
         ok, msg = _validate_var_name(name)
         if not ok:
             self.report(msg, "error")
-            return
+            return False
         ok, msg = _validate_var_value(value)
         if not ok:
             self.report(msg, "error")
-            return
+            return False
 
         # Check command-line length limit (Windows max is ~8191 chars for cmd.exe).
         # setx NAME VALUE + overhead. Rough estimate: len(name) + len(value) + 20.
@@ -671,13 +683,13 @@ class SetxTui:
             self.report(
                 f"Combined name+value length ({len(name) + len(value)}) exceeds "
                 "Windows command-line limit (~8191 chars).", "error")
-            return
+            return False
 
         try:
             existed = name in _win_read_scope(self.scope)
         except OSError as exc:
             self.report(f"Could not read registry before write: {exc}", "error")
-            return
+            return False
         if self.edit_is_new and existed:
             self.report(
                 f"'{name}' already exists -- overwriting with the new value.",
@@ -685,36 +697,21 @@ class SetxTui:
         elif not self.edit_is_new and not existed:
             self.report(
                 f"'{name}' no longer exists -- it will be created.", "warn")
+        return True
 
-        # Show "Writing..." before the blocking setx call.
-        self.report(f"Writing '{name}' via setx ...", "info")
-        if self._live is not None:
-            self._live.update(self.render())
-            self._live.refresh()
-
-        ok, msg = setx_write(self.scope, name, value)
-        if not ok:
-            self.report(f"setx failed: {msg}", "error")
-            self.mode = "list"
-            self.edit_is_new = False
-            return
-
-        # verify by read-back
+    def _verify_written_var(self, name: str, value: str, write_msg: str):
         try:
             current = _win_read_scope(self.scope)
         except OSError as exc:
             self.report(
                 f"setx said OK but could not verify (registry read failed: {exc}).",
                 "warn")
-            self.mode = "list"
-            self.edit_is_new = False
-            self.refresh(announce=False)
             return
         actual = current.get(name)
         if actual is None:
             self.report(
                 f"setx said OK but '{name}' is not present after write. "
-                f"({msg})", "warn")
+                f"({write_msg})", "warn")
         elif actual != value:
             self.report(
                 f"setx wrote '{name}' but read-back differs "
@@ -724,15 +721,38 @@ class SetxTui:
                 f"Success: '{name}' saved ({len(value)} chars). "
                 f"New processes will see it.", "ok")
 
-        self.mode = "list"
-        self.edit_is_new = False
-        self.refresh(announce=False)
-        # keep selection on the edited variable
+    def _select_var_by_name(self, name: str):
         for i, v in enumerate(self.vars):
             if v.name == name:
                 self.sel = i
                 break
         self._ensure_sel_visible()
+
+    def _flush_live(self):
+        if self._live is not None:
+            self._live.update(self.render())
+            self._live.refresh()
+
+    def _commit_edit(self):
+        name = self.edit_name.strip()
+        value = self.edit_value
+        if not self._validate_and_prepare_edit(name, value):
+            return
+
+        # Show "Writing..." before the blocking setx call.
+        self.report(f"Writing '{name}' via setx ...", "info")
+        self._flush_live()
+
+        ok, msg = setx_write(self.scope, name, value)
+        self.mode = "list"
+        self.edit_is_new = False
+        if not ok:
+            self.report(f"setx failed: {msg}", "error")
+            return
+
+        self._verify_written_var(name, value, msg)
+        self.refresh(announce=False)
+        self._select_var_by_name(name)
 
     def _commit_delete(self):
         v = self.pending_delete
@@ -920,7 +940,7 @@ def _enable_utf8():
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:  # noqa: BLE001
+        except (AttributeError, OSError, ValueError):
             pass
 
 
@@ -931,7 +951,7 @@ def main():
     except KeyboardInterrupt:
         _restore_console_mode()
         sys.exit(130)
-    except Exception:  # noqa: BLE001
+    except Exception:
         _restore_console_mode()
         raise
 
