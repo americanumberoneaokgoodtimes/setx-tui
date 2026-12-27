@@ -346,12 +346,14 @@ class SetxTui:
         self.vars: list[Var] = []
         self.sel = 0
         self.scroll_top = 0         # index of first visible row in _table()
-        self.mode = "list"          # list | edit | confirm_delete
+        self.mode = "list"          # list | edit | confirm_delete | search
+        self.filter_query = ""
         self.status = "Ready."
         self.status_kind = "info"   # info | ok | warn | error
         self.edit_name = ""
         self.edit_value = ""
         self.edit_field = "name"    # name | value
+        self.edit_cursor = 0
         self.edit_is_new = False    # True when adding a brand-new variable
         self.pending_delete: Var | None = None
         self.is_admin = _win_is_admin()
@@ -367,8 +369,9 @@ class SetxTui:
                 (Var(k, v) for k, v in data.items()),
                 key=lambda x: x.name.upper(),
             )
-            if self.sel >= len(self.vars):
-                self.sel = max(0, len(self.vars) - 1)
+            displayed = self._filtered_vars()
+            if self.sel >= len(displayed):
+                self.sel = max(0, len(displayed) - 1)
             if announce:
                 self.report(
                     f"Loaded {len(self.vars)} {self.scope} variable(s).",
@@ -388,14 +391,21 @@ class SetxTui:
         # Fixed chrome: header (~4) + help (~7) + footer (~3) + table borders+title (~4)
         return max(3, lines - 18)
 
+    def _filtered_vars(self) -> list[Var]:
+        if not self.filter_query:
+            return self.vars
+        q = self.filter_query.lower()
+        return [v for v in self.vars if q in v.name.lower() or q in v.value.lower()]
+
     def _ensure_sel_visible(self):
         """Adjust scroll_top so self.sel is always inside the visible window."""
         visible = self._visible_rows()
+        total = len(self._filtered_vars())
         if self.sel < self.scroll_top:
             self.scroll_top = self.sel
         elif self.sel >= self.scroll_top + visible:
             self.scroll_top = self.sel - visible + 1
-        max_top = max(0, len(self.vars) - visible)
+        max_top = max(0, total - visible)
         self.scroll_top = max(0, min(self.scroll_top, max_top))
 
     def report(self, msg: str, kind: str = "info"):
@@ -426,13 +436,19 @@ class SetxTui:
         table.add_column(ratio=2, no_wrap=True)
         table.add_column(ratio=3, no_wrap=True, overflow="ellipsis")
         color = "cyan" if self.scope == "user" else "magenta"
+        displayed = self._filtered_vars()
 
-        if not self.vars:
-            table.add_row(Text("  (no variables in this scope — press A to add)", "dim"))
+        if not displayed:
+            empty_msg = (
+                f"  (no matches for '{self.filter_query}' — press ESC to clear)"
+                if self.filter_query
+                else "  (no variables in this scope — press A to add)"
+            )
+            table.add_row(Text(empty_msg, "dim"))
         else:
             visible = self._visible_rows()
             top = self.scroll_top
-            shown = self.vars[top:top + visible]
+            shown = displayed[top:top + visible]
 
             if top > 0:
                 table.add_row(
@@ -447,17 +463,26 @@ class SetxTui:
                 val = var.value.replace("\n", " ")
                 val_txt = Text(val, style=style or "dim")
                 table.add_row(name_txt, val_txt)
-            remaining = len(self.vars) - top - len(shown)
+            remaining = len(displayed) - top - len(shown)
             if remaining > 0:
                 table.add_row(
                     Text(f"  ↓ {remaining} more below", "dim"),
                     Text("", ""),
                 )
 
+        filter_badge = (
+            f" | FILTER: {self.filter_query}"
+            if self.filter_query or self.mode == "search"
+            else ""
+        )
+        count_label = (
+            f"{len(displayed)}/{len(self.vars)}"
+            if self.filter_query
+            else f"{len(self.vars)}"
+        )
         return Panel(
             table,
-            title=f" {self.scope.upper()} VARIABLES "
-                  f"({len(self.vars)}) ",
+            title=f" {self.scope.upper()} VARIABLES ({count_label}){filter_badge} ",
             title_align="left",
             border_style=color,
         )
@@ -492,9 +517,9 @@ class SetxTui:
             Text("R", "bright_yellow"), Text("refresh", "dim"),
         )
         keys.add_row(
-            Text("Q / ESC", "bright_white"), Text("quit / cancel", "dim"),
-            Text("", ""), Text("", ""),
-            Text("", ""), Text("", ""),
+            Text("/", "bright_cyan"), Text("filter", "dim"),
+            Text("Q", "bright_white"), Text("quit", "dim"),
+            Text("ESC", "bright_white"), Text("cancel / clear filter", "dim"),
         )
         notes = Text.assemble(
             ("Notes: ", "bold dim"),
@@ -536,14 +561,22 @@ class SetxTui:
 
         if is_name:
             name_lbl = Text("NAME  ▶ ", "bold bright_green")
-            name_txt = Text((self.edit_name or "") + CURSOR, "bold black on green")
-            val_lbl  = Text("VALUE   ", "dim")
-            val_txt  = Text(self.edit_value or "(empty)", "dim yellow")
+            pos = max(0, min(len(self.edit_name), self.edit_cursor))
+            name_txt = Text(
+                self.edit_name[:pos] + CURSOR + self.edit_name[pos:],
+                "bold black on green",
+            )
+            val_lbl = Text("VALUE   ", "dim")
+            val_txt = Text(self.edit_value or "(empty)", "dim yellow")
         else:
             name_lbl = Text("NAME    ", "dim")
             name_txt = Text(self.edit_name or "(empty)", "dim green")
-            val_lbl  = Text("VALUE ▶ ", "bold bright_yellow")
-            val_txt  = Text((self.edit_value or "") + CURSOR, "bold black on yellow")
+            val_lbl = Text("VALUE ▶ ", "bold bright_yellow")
+            pos = max(0, min(len(self.edit_value), self.edit_cursor))
+            val_txt = Text(
+                self.edit_value[:pos] + CURSOR + self.edit_value[pos:],
+                "bold black on yellow",
+            )
 
         form = Table.grid(padding=(0, 2))
         form.add_column(justify="right")
@@ -575,21 +608,33 @@ class SetxTui:
             return self._handle_edit(key)
         if self.mode == "confirm_delete":
             return self._handle_confirm(key)
+        if self.mode == "search":
+            return self._handle_search(key)
         return self._handle_list(key)
 
     def _move_selection(self, delta: int):
-        if not self.vars:
+        displayed = self._filtered_vars()
+        if not displayed:
             return
-        self.sel = max(0, min(len(self.vars) - 1, self.sel + delta))
+        self.sel = max(0, min(len(displayed) - 1, self.sel + delta))
+        self._ensure_sel_visible()
+
+    def _jump_selection(self, index: int):
+        displayed = self._filtered_vars()
+        if not displayed:
+            return
+        self.sel = max(0, min(len(displayed) - 1, index))
         self._ensure_sel_visible()
 
     def _start_edit_selected(self):
-        if not self.vars:
+        displayed = self._filtered_vars()
+        if not displayed:
             self.report("No variable to edit.", "warn")
             return
-        v = self.vars[self.sel]
+        v = displayed[self.sel]
         self.edit_name, self.edit_value = v.name, v.value
         self.edit_field = "name"
+        self.edit_cursor = len(self.edit_name)
         self.edit_is_new = False
         self.mode = "edit"
         self.report(f"Editing '{v.name}'.", "info")
@@ -597,40 +642,110 @@ class SetxTui:
     def _start_new_var(self):
         self.edit_name, self.edit_value = "", ""
         self.edit_field = "name"
+        self.edit_cursor = 0
         self.edit_is_new = True
         self.mode = "edit"
         self.report("New variable: enter a name and value.", "info")
 
     def _prompt_delete_selected(self):
-        if not self.vars:
+        displayed = self._filtered_vars()
+        if not displayed:
             self.report("No variable to delete.", "warn")
             return
-        self.pending_delete = self.vars[self.sel]
+        self.pending_delete = displayed[self.sel]
         self.mode = "confirm_delete"
         self.report("Confirm deletion (Y/N).", "warn")
+
+    def _start_search(self):
+        self.mode = "search"
+        self.report("Filter: type to search, ENTER to apply, ESC to clear.", "info")
+
+    def _clear_filter(self):
+        if self.filter_query:
+            self.filter_query = ""
+            self.sel = 0
+            self.scroll_top = 0
+            self._ensure_sel_visible()
+            self.report("Filter cleared.", "info")
+
+    def _handle_search(self, key: str):
+        if key == "esc":
+            self.mode = "list"
+            self._clear_filter()
+        elif key == "enter":
+            self.mode = "list"
+            self.report(f"Filtered by '{self.filter_query}'.", "info")
+        elif key == "backspace":
+            self.filter_query = self.filter_query[:-1]
+            self.sel = 0
+            self.scroll_top = 0
+            self._ensure_sel_visible()
+        elif key == "space":
+            self.filter_query += " "
+            self.sel = 0
+            self.scroll_top = 0
+            self._ensure_sel_visible()
+        elif len(key) == 1 and key.isprintable():
+            self.filter_query += key
+            self.sel = 0
+            self.scroll_top = 0
+            self._ensure_sel_visible()
 
     _LIST_KEY_ACTIONS: ClassVar[dict[str, Any]] = {
         "up": lambda self: self._move_selection(-1),
         "down": lambda self: self._move_selection(1),
+        "pageup": lambda self: self._move_selection(-self._visible_rows()),
+        "pagedown": lambda self: self._move_selection(self._visible_rows()),
+        "home": lambda self: self._jump_selection(0),
+        "end": lambda self: self._jump_selection(len(self._filtered_vars()) - 1),
         "enter": lambda self: self._start_edit_selected(),
         "a": lambda self: self._start_new_var(),
         "d": lambda self: self._prompt_delete_selected(),
+        "delete": lambda self: self._prompt_delete_selected(),
         "s": lambda self: self.toggle_scope(),
         "r": lambda self: self.refresh(),
+        "/": lambda self: self._start_search(),
+        "esc": lambda self: self._clear_filter(),
     }
 
     def _handle_list(self, key: str):
-        if key in ("q", "esc"):
+        if key == "q":
             raise SystemExit(0)
         action = self._LIST_KEY_ACTIONS.get(key)
         if action:
             action(self)
 
-    def _update_edit_field(self, transform):
+    def _active_edit_text(self) -> str:
+        return self.edit_name if self.edit_field == "name" else self.edit_value
+
+    def _set_active_edit_text(self, text: str):
         if self.edit_field == "name":
-            self.edit_name = transform(self.edit_name)
+            self.edit_name = text
         else:
-            self.edit_value = transform(self.edit_value)
+            self.edit_value = text
+
+    def _insert_edit_text(self, chunk: str):
+        text = self._active_edit_text()
+        pos = max(0, min(len(text), self.edit_cursor))
+        self._set_active_edit_text(text[:pos] + chunk + text[pos:])
+        self.edit_cursor = pos + len(chunk)
+
+    def _backspace_edit(self):
+        text = self._active_edit_text()
+        pos = max(0, min(len(text), self.edit_cursor))
+        if pos > 0:
+            self._set_active_edit_text(text[:pos - 1] + text[pos:])
+            self.edit_cursor = pos - 1
+
+    def _delete_edit(self):
+        text = self._active_edit_text()
+        pos = max(0, min(len(text), self.edit_cursor))
+        if pos < len(text):
+            self._set_active_edit_text(text[:pos] + text[pos + 1:])
+
+    def _move_edit_cursor(self, pos: int):
+        text = self._active_edit_text()
+        self.edit_cursor = max(0, min(len(text), pos))
 
     def _cancel_edit(self):
         self.mode = "list"
@@ -638,6 +753,7 @@ class SetxTui:
 
     def _toggle_edit_field(self):
         self.edit_field = "value" if self.edit_field == "name" else "name"
+        self.edit_cursor = len(self._active_edit_text())
 
     _EDIT_KEY_ACTIONS: ClassVar[dict[str, Any]] = {
         "esc": _cancel_edit,
@@ -645,8 +761,13 @@ class SetxTui:
         "up": _toggle_edit_field,
         "down": _toggle_edit_field,
         "enter": lambda self: self._commit_edit(),
-        "backspace": lambda self: self._update_edit_field(lambda s: s[:-1]),
-        "space": lambda self: self._update_edit_field(lambda s: s + " "),
+        "backspace": _backspace_edit,
+        "delete": _delete_edit,
+        "left": lambda self: self._move_edit_cursor(self.edit_cursor - 1),
+        "right": lambda self: self._move_edit_cursor(self.edit_cursor + 1),
+        "home": lambda self: self._move_edit_cursor(0),
+        "end": lambda self: self._move_edit_cursor(len(self._active_edit_text())),
+        "space": lambda self: self._insert_edit_text(" "),
     }
 
     def _handle_edit(self, key: str):
@@ -655,7 +776,7 @@ class SetxTui:
             action(self)
         elif len(key) == 1 and key.isprintable():
             # Only allow printable, non-control characters (space and above, not DEL)
-            self._update_edit_field(lambda s: s + key)
+            self._insert_edit_text(key)
 
     def _handle_confirm(self, key: str):
         if key == "y":
@@ -784,7 +905,7 @@ class SetxTui:
                     "System variables need administrator rights. "
                     "Relaunching elevated (approve the UAC prompt) ...",
                     "warn")
-                elevated = self._relaunch_elevated()
+                elevated = self._relaunch_elevated(target_system=True)
                 if not elevated:
                     # Elevation failed or was cancelled; stay in user scope.
                     return
@@ -798,7 +919,7 @@ class SetxTui:
         self.scroll_top = 0
         self.refresh(announce=False)
 
-    def _relaunch_elevated(self):
+    def _relaunch_elevated(self, target_system: bool = False):
         """Relaunch this script elevated via ShellExecuteW runas.
         Returns True if elevation was launched (original process should exit),
         False if elevation failed/was cancelled (original process continues)."""
@@ -806,9 +927,12 @@ class SetxTui:
             return True
         try:
             script = os.path.abspath(__file__)
-            # Preserve all original command-line arguments
-            params = " ".join(f'"{arg}"' if " " in arg else arg
-                              for arg in [script] + sys.argv[1:])
+            extra = ["--system"] if target_system and "--system" not in sys.argv[1:] else []
+            # Preserve all original command-line arguments and target scope
+            params = " ".join(
+                f'"{arg}"' if " " in arg else arg
+                for arg in [script, *sys.argv[1:], *extra]
+            )
             rc = ctypes.windll.shell32.ShellExecuteW(
                 None, "runas", sys.executable, params, None, 1)
             if rc <= 32:

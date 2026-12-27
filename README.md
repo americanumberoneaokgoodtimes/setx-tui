@@ -8,9 +8,10 @@ edit, and delete user and system environment variables without typing long
 
 ## Features
 
-- **Arrow-key navigation** through every variable with a highlighted selection.
-- **ENTER** to edit a variable's **name and value** in an inline form.
-- **D** to delete a variable, with an explicit **Y/N confirmation** step.
+- **Arrow-key, PageUp/PageDown, and Home/End navigation** through every variable with a highlighted selection.
+- **`/` incremental filter** to narrow variables by name or value substring.
+- **ENTER** to edit a variable's **name and value** in an inline form with full cursor movement (`←`/`→`/`Home`/`End`/`Del`/`Backspace`).
+- **D / Del** to delete a variable, with an explicit **Y/N confirmation** step.
 - **S** to switch between **User** and **System** scopes. Switching to System
   from a non-elevated session triggers a **UAC elevation prompt** and relaunches
   elevated (required to write system variables).
@@ -41,8 +42,8 @@ pip install rich
 ## Run
 
 ```bash
-python setx_tui.py           # start in User scope
-python setx_tui.py --system  # start in System scope (triggers UAC if not elevated)
+python setx-tui.py           # start in User scope
+python setx-tui.py --system  # start in System scope (triggers UAC if not elevated)
 ```
 
 Or double-click **`run.bat`**.
@@ -59,21 +60,26 @@ The output is placed at `dist\setx-tui.exe`. No Python installation is needed to
 
 ## Controls
 
-| Key        | Action                                   |
-|------------|------------------------------------------|
-| `↑` / `↓`  | Move the highlight                       |
-| `A`        | Add a new variable (name + value)        |
-| `ENTER`    | Edit selected variable (name + value)    |
-| `D`        | Delete selected variable (confirm Y/N)   |
-| `S`        | Switch User ⇄ System scope (may elevate) |
-| `R`        | Refresh the list                         |
-| `Q` / `ESC`| Quit (ESC also cancels edit/confirm)     |
+| Key                    | Action                                        |
+|------------------------|-----------------------------------------------|
+| `↑` / `↓`              | Move the highlight                            |
+| `PgUp` / `PgDn`        | Scroll by one page                            |
+| `Home` / `End`         | Jump to first / last variable                 |
+| `/`                    | Filter variables by name or value             |
+| `A`                    | Add a new variable (name + value)             |
+| `ENTER`                | Edit selected variable (name + value)         |
+| `D` / `Del`            | Delete selected variable (confirm Y/N)        |
+| `S`                    | Switch User ⇄ System scope (may elevate)      |
+| `R`                    | Refresh the list                              |
+| `Q`                    | Quit                                          |
+| `ESC`                  | Cancel edit/confirm/filter or clear filter    |
 
 The help panel sits at the top so the variable list uses the full width.
 Rendering is event-driven (redraws only on input) to avoid screen flicker.
 
-In the **edit** form: `TAB` switches between Name and Value fields,
-`ENTER` saves, `ESC` cancels.
+In the **edit** form: `TAB` / `↑` / `↓` switches between Name and Value fields,
+`←` / `→` / `Home` / `End` moves the cursor, `Backspace` / `Del` deletes
+characters, `ENTER` saves, and `ESC` cancels.
 
 ## How it works
 
