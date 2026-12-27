@@ -1,0 +1,8 @@
+# Python 3.8+ (verified on Windows with Python 3.x + unittest + ruff)
+rich>=13.0.0
+
+# Non-pip / external dependencies:
+# - Windows 10/11 OS utilities: setx.exe, reg.exe (built-in)
+# - Python stdlib on Windows: msvcrt, winreg, ctypes
+# - Optional (for build.bat standalone EXE): pyinstaller
+# - Optional (non-Windows fallback): keyboard

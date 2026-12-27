@@ -3,3 +3,9 @@
 !README.md
 !CHANGELOG.md
 !build.bat
+!run.bat
+!requirements.txt
+!AGENTS.md
+!tests/
+!tests/**
+tests/__pycache__/
