@@ -843,7 +843,7 @@ class SetxTui:
                 f"New processes will see it.", "ok")
 
     def _select_var_by_name(self, name: str):
-        for i, v in enumerate(self.vars):
+        for i, v in enumerate(self._filtered_vars()):
             if v.name == name:
                 self.sel = i
                 break

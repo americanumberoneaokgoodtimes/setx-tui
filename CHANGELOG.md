@@ -9,6 +9,7 @@
 - Unit test suite (`tests/test_setx_tui.py`) covering validation, `setx`/`reg` wrappers, registry reads, and TUI state transitions.
 
 ### Fixed
+- `SetxTui._select_var_by_name` now searches `_filtered_vars()` so selection restoration after saving an edit stays aligned when a `/` filter is active.
 - `SetxTui._relaunch_elevated` now preserves `--system` when elevating from `toggle_scope`, so the elevated window opens directly in System scope.
 - `ESC` in list mode no longer exits the application (clears active filters instead; `Q` quits).
 - Resolved all `ruff` lint warnings and narrowed exception handlers in console/UTF-8 helpers.

@@ -192,6 +192,13 @@ class SetxTuiStateTests(unittest.TestCase):
         self.assertEqual(tui.filter_query, "")
         self.assertEqual(len(tui._filtered_vars()), 3)
 
+    def test_select_var_by_name_uses_filtered_index(self):
+        tui = self._make_tui({"ALPHA": "1", "BETA": "2", "GAMMA": "3"})
+        tui.filter_query = "GAM"
+        tui._select_var_by_name("GAMMA")
+        self.assertEqual(tui.sel, 0)
+        self.assertEqual(tui._filtered_vars()[tui.sel].name, "GAMMA")
+
     def test_edit_cursor_movement_and_midstring_edits(self):
         tui = self._make_tui({"FOO": "ac"})
         tui.handle("enter")
