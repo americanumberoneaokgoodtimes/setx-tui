@@ -705,9 +705,10 @@ class SetxTui:
     }
 
     def _handle_list(self, key: str):
-        if key == "q":
+        lowered = key.lower()
+        if lowered == "q":
             raise SystemExit(0)
-        action = self._LIST_KEY_ACTIONS.get(key)
+        action = self._LIST_KEY_ACTIONS.get(lowered)
         if action:
             action(self)
 
@@ -775,7 +776,7 @@ class SetxTui:
             self._insert_edit_text(key)
 
     def _handle_confirm(self, key: str):
-        if key == "y":
+        if key.lower() == "y":
             self._commit_delete()
         else:  # n, esc, anything else cancels
             self.mode = "list"
@@ -1038,7 +1039,8 @@ class SetxTui:
 
     @staticmethod
     def _norm(name: str) -> str:
-        name = (name or "").lower()
+        raw = name or ""
+        lowered = raw.lower()
         aliases = {
             "up": "up", "down": "down", "enter": "enter",
             "esc": "esc", "escape": "esc", "tab": "tab",
@@ -1048,11 +1050,11 @@ class SetxTui:
             "\x1b": "esc", "\t": "tab", "\x08": "backspace",
             " ": "space", "\x7f": "backspace",
         }
-        if name in aliases:
-            return aliases[name]
-        if len(name) == 1:
-            return name
-        return name
+        if lowered in aliases:
+            return aliases[lowered]
+        if len(raw) == 1:
+            return raw
+        return lowered
 
 
 def _enable_utf8():

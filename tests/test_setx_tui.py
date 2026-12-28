@@ -225,6 +225,24 @@ class SetxTuiStateTests(unittest.TestCase):
         params = mock_exec.call_args[0][3]
         self.assertIn("--system", params)
 
+    def test_norm_preserves_uppercase_printable_chars(self):
+        self.assertEqual(setx_tui.SetxTui._norm("A"), "A")
+        self.assertEqual(setx_tui.SetxTui._norm("z"), "z")
+        self.assertEqual(setx_tui.SetxTui._norm("ENTER"), "enter")
+        self.assertEqual(setx_tui.SetxTui._norm("\r"), "enter")
+
+    def test_uppercase_typing_and_case_insensitive_commands(self):
+        tui = self._make_tui({"ALPHA": "1"})
+        tui.handle("A")  # uppercase command in list mode
+        self.assertEqual(tui.mode, "edit")
+        for ch in "MyVar":
+            tui.handle(ch)
+        tui.handle("tab")
+        for ch in "ValUe":
+            tui.handle(ch)
+        self.assertEqual(tui.edit_name, "MyVar")
+        self.assertEqual(tui.edit_value, "ValUe")
+
     def test_edit_field_typing_and_commit(self):
         tui = self._make_tui({"ALPHA": "1"})
         tui.handle("a")
