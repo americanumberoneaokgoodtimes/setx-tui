@@ -431,13 +431,7 @@ class SetxTui:
             padding=(0, 1),
         )
 
-    def _table(self) -> Panel:
-        table = Table.grid(expand=True)
-        table.add_column(ratio=2, no_wrap=True)
-        table.add_column(ratio=3, no_wrap=True, overflow="ellipsis")
-        color = "cyan" if self.scope == "user" else "magenta"
-        displayed = self._filtered_vars()
-
+    def _populate_table_rows(self, table: Table, displayed: list[Var], color: str):
         if not displayed:
             empty_msg = (
                 f"  (no matches for '{self.filter_query}' — press ESC to clear)"
@@ -445,30 +439,32 @@ class SetxTui:
                 else "  (no variables in this scope — press A to add)"
             )
             table.add_row(Text(empty_msg, "dim"))
-        else:
-            visible = self._visible_rows()
-            top = self.scroll_top
-            shown = displayed[top:top + visible]
+            return
 
-            if top > 0:
-                table.add_row(
-                    Text(f"  ↑ {top} more above", "dim"),
-                    Text("", ""),
-                )
-            for i, var in enumerate(shown):
-                abs_i = top + i
-                marker = "▶" if abs_i == self.sel else " "
-                style = f"bold black on {color}" if abs_i == self.sel else ""
-                name_txt = Text(f"{marker} {var.name}", style=style or "bright_white")
-                val = var.value.replace("\n", " ")
-                val_txt = Text(val, style=style or "dim")
-                table.add_row(name_txt, val_txt)
-            remaining = len(displayed) - top - len(shown)
-            if remaining > 0:
-                table.add_row(
-                    Text(f"  ↓ {remaining} more below", "dim"),
-                    Text("", ""),
-                )
+        visible = self._visible_rows()
+        top = self.scroll_top
+        shown = displayed[top:top + visible]
+
+        if top > 0:
+            table.add_row(Text(f"  ↑ {top} more above", "dim"), Text("", ""))
+        for i, var in enumerate(shown):
+            abs_i = top + i
+            marker = "▶" if abs_i == self.sel else " "
+            style = f"bold black on {color}" if abs_i == self.sel else ""
+            name_txt = Text(f"{marker} {var.name}", style=style or "bright_white")
+            val_txt = Text(var.value.replace("\n", " "), style=style or "dim")
+            table.add_row(name_txt, val_txt)
+        remaining = len(displayed) - top - len(shown)
+        if remaining > 0:
+            table.add_row(Text(f"  ↓ {remaining} more below", "dim"), Text("", ""))
+
+    def _table(self) -> Panel:
+        table = Table.grid(expand=True)
+        table.add_column(ratio=2, no_wrap=True)
+        table.add_column(ratio=3, no_wrap=True, overflow="ellipsis")
+        color = "cyan" if self.scope == "user" else "magenta"
+        displayed = self._filtered_vars()
+        self._populate_table_rows(table, displayed, color)
 
         filter_badge = (
             f" | FILTER: {self.filter_query}"
